@@ -1,0 +1,2 @@
+{"name":"voltapet","private":true,"version":"1.0.0","type":"module","scripts":{"dev":"node server.mjs","start":"node server.mjs"}}
+
