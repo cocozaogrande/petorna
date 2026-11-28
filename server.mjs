@@ -3,7 +3,7 @@ import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 
-const port = Number(process.env.PORT || 3001);
+const port = Number(process.env.PORT || 3002);
 const host = '127.0.0.1';
 const root = process.cwd();
 const dataDir = join(root, '.data');
