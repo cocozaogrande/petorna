@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080e0d">
+  <title>Recuperar senha — Petorna</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="auth-page">
+  <main class="auth-main">
+    <a class="back-home" href="/login">← Voltar para entrar</a>
+    <section class="auth-card">
+      <p class="eyebrow"><span></span> acesso à sua conta</p>
+      <h1 id="recovery-title">Vamos recuperar seu acesso.</h1>
+      <p class="auth-subtitle" id="recovery-state">Informe o e-mail da sua conta para receber um link de recuperação.</p>
+      <form id="request-form" class="auth-form">
+        <div class="field"><label for="recovery-email">E-mail da conta</label><input id="recovery-email" name="email" type="email" autocomplete="email" required></div>
+        <button class="button button-large" type="submit">Enviar link de recuperação</button>
+        <div class="form-message" role="status" aria-live="polite"></div>
+      </form>
+      <form id="reset-form" class="auth-form" hidden>
+        <input type="hidden" name="token">
+        <div class="field"><label for="new-password">Nova senha</label><input id="new-password" name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+        <button class="button button-large" type="submit">Salvar nova senha</button>
+        <div class="form-message" role="status" aria-live="polite"></div>
+      </form>
+    </section>
+  </main>
+  <script src="recovery.js"></script>
+</body>
+</html>

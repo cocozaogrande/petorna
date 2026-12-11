@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "*.html", "use": "@vercel/static" },
+    { "src": "*.css", "use": "@vercel/static" },
+    { "src": "*.js", "use": "@vercel/static" },
+    { "src": "assets/**", "use": "@vercel/static" },
+    { "src": "api/index.mjs", "use": "@vercel/node" }
+  ],
+  "routes": [
+    { "src": "/api/(.*)", "dest": "/api/index.mjs" },
+    { "src": "/app", "dest": "/app.html" },
+    { "src": "/login", "dest": "/login.html" },
+    { "src": "/cadastro", "dest": "/cadastro.html" },
+    { "src": "/recuperar", "dest": "/recuperar.html" },
+    { "src": "/(.*)", "dest": "/$1" }
+  ]
+}

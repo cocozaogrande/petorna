@@ -49,10 +49,11 @@ form?.addEventListener('submit', async (event) => {
   const data = Object.fromEntries(new FormData(form).entries());
   delete data.terms;
   try {
-    const response = await fetch(page === 'register' ? '/api/auth/register' : '/api/auth/login', {
+    const endpoint=page==='register'?'/api/auth/register':'/api/auth/login';
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify(page==='register'?{...data,establishmentName:data.businessName}:data)
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Não foi possível continuar.');
