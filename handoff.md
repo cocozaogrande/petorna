@@ -43,3 +43,10 @@
 3. Confirmar IDs de produto, eventos e fluxo real de compra Kiwify: Pix pendente, aprovação, evento repetido, reembolso e cancelamento.
 4. Testar a IA na interface e API com conversa, proposta e confirmação de criação para tutor, pet, serviço e agendamento; testar plano Essencial bloqueado. Verificar logs e resultado do Gemini, não só HTTP 200.
 5. Antes de novo deploy, revisar `git diff`, preservar alterações existentes e confirmar que `index.html` não foi alterado.
+
+## Atualização de cobrança — 12/12/2026
+
+- O commit `ab6cdba` corrigiu o produto único com duas ofertas da Kiwify, campos `Product`/`Customer` e deduplicação por pedido + status. IDs e checkouts foram conferidos no painel; as informações antigas acima sobre necessidade de dois produtos foram superadas.
+- Teste sintético assinado em produção verificou Pix pendente, aprovação, plano IA, chamada da IA, repetição e reembolso. Nenhuma compra/cobrança real foi feita; conta de teste terminou sem acesso pago.
+- Pagamentos anteriores ao cadastro agora ficam persistidos em `pendingPayments` e são associados no cadastro com o mesmo e-mail. Reembolso anterior ao cadastro impede ativação; aprovação atrasada do mesmo pedido cancelado não reativa a assinatura.
+- Suíte local: 17 testes passando. Supabase permanece sem migração: consulta ao painel encontrou `app_state.data` nulo. Produção continua explicitamente no Blob.

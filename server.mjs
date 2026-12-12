@@ -240,6 +240,13 @@ const api = async (req, res, path) => {
       db.users.push({ id:userId, name, email, passwordHash:hashPassword(password), createdAt:new Date().toISOString(),updatedAt:new Date().toISOString() });
       db.memberships.push({id:randomUUID(),userId,establishmentId,role:'owner',createdAt:new Date().toISOString()});
       db.sessions.push({ tokenHash:tokenHash(token), userId, expiresAt:Date.now() + 604800000 });
+      const pending=(db.pendingPayments||[]).filter(x=>x.email===email).sort((a,b)=>(b.status==='active')-(a.status==='active')||(b.plan==='ai')-(a.plan==='ai')||b.createdAt.localeCompare(a.createdAt))[0];
+      if(pending){
+        const now=new Date().toISOString();
+        db.subscriptions.push({id:randomUUID(),establishmentId,provider:'kiwify',providerCustomerId:email,providerSubscriptionId:pending.reference,providerReference:pending.reference,status:pending.status,plan:pending.plan,processedEvents:pending.events,currentPeriodEnd:null,createdAt:now,updatedAt:now});
+        db.establishments.find(x=>x.id===establishmentId).accessMode=pending.status==='active'?'active':'suspended';
+      }
+      db.pendingPayments=(db.pendingPayments||[]).filter(x=>x.email!==email);
       return { userId };
     });
     if (!result) return json(res, 409, { error:'Já existe uma conta com este e-mail.' });
@@ -270,7 +277,16 @@ const api = async (req, res, path) => {
     const providerReference=clean(b.subscription_id||b.order_id,120);
     const plan=kiwifyPlan(productId,b);
     if(!plan)return json(res,200,{ok:true,changed:false,reason:'unknown_product'});
-    let changed=false,reason='updated';await mutateDb(db=>{const user=db.users.find(u=>u.email===email),membership=db.memberships.find(m=>m.userId===user?.id);if(!membership){reason='user_not_found';return;}let subscription=db.subscriptions.find(s=>s.establishmentId===membership.establishmentId);if(subscription?.processedEvents?.includes(eventId)){reason='duplicate';return;}if(cancelled&&(!subscription||subscription.provider!=='kiwify'||subscription.plan!==plan||(providerReference&&subscription.providerReference&&providerReference!==subscription.providerReference))){reason='no_matching_subscription';return;}const now=new Date().toISOString();if(!subscription){subscription={id:randomUUID(),establishmentId:membership.establishmentId,provider:'kiwify',providerCustomerId:email,providerSubscriptionId:providerReference||eventId,providerReference:providerReference||null,status:active?'active':'cancelled',plan,processedEvents:[eventId],currentPeriodEnd:null,createdAt:now,updatedAt:now};db.subscriptions.push(subscription);}else{subscription.status=active?'active':'cancelled';subscription.provider='kiwify';subscription.plan=plan;if(active&&providerReference){subscription.providerReference=providerReference;subscription.providerSubscriptionId=providerReference;}subscription.updatedAt=now;subscription.processedEvents=[...(subscription.processedEvents||[]),eventId].slice(-100);}const establishment=db.establishments.find(e=>e.id===membership.establishmentId);if(establishment)establishment.accessMode=active?'active':'suspended';changed=true;});webhookLog('info',changed?'processed':'ignored',{requestId,eventId,status,changed,reason});return json(res,reason==='user_not_found'?409:200,{ok:reason!=='user_not_found',changed,reason});
+    let changed=false,reason='updated';await mutateDb(db=>{const user=db.users.find(u=>u.email===email),membership=db.memberships.find(m=>m.userId===user?.id);if(!membership){
+      db.pendingPayments??=[];
+      const reference=providerReference||eventId;
+      let pending=db.pendingPayments.find(x=>x.email===email&&x.reference===reference);
+      if(pending?.events.includes(eventId)){reason='duplicate';return;}
+      if(!pending){pending={email,reference,plan,status:active?'active':'cancelled',events:[],createdAt:new Date().toISOString()};db.pendingPayments.push(pending);}
+      // A refund received before registration must not be undone by a late paid retry.
+      if(cancelled)pending.status='cancelled';
+      pending.events.push(eventId);pending.updatedAt=new Date().toISOString();reason='awaiting_registration';return;
+    }let subscription=db.subscriptions.find(s=>s.establishmentId===membership.establishmentId);if(subscription?.processedEvents?.includes(eventId)){reason='duplicate';return;}if(active&&subscription?.status==='cancelled'&&providerReference&&subscription.providerReference===providerReference){reason='already_cancelled';return;}if(cancelled&&(!subscription||subscription.provider!=='kiwify'||subscription.plan!==plan||(providerReference&&subscription.providerReference&&providerReference!==subscription.providerReference))){reason='no_matching_subscription';return;}const now=new Date().toISOString();if(!subscription){subscription={id:randomUUID(),establishmentId:membership.establishmentId,provider:'kiwify',providerCustomerId:email,providerSubscriptionId:providerReference||eventId,providerReference:providerReference||null,status:active?'active':'cancelled',plan,processedEvents:[eventId],currentPeriodEnd:null,createdAt:now,updatedAt:now};db.subscriptions.push(subscription);}else{subscription.status=active?'active':'cancelled';subscription.provider='kiwify';subscription.plan=plan;if(active&&providerReference){subscription.providerReference=providerReference;subscription.providerSubscriptionId=providerReference;}subscription.updatedAt=now;subscription.processedEvents=[...(subscription.processedEvents||[]),eventId].slice(-100);}const establishment=db.establishments.find(e=>e.id===membership.establishmentId);if(establishment)establishment.accessMode=active?'active':'suspended';changed=true;});webhookLog('info',changed?'processed':'ignored',{requestId,eventId,status,changed,reason});return json(res,200,{ok:true,changed,reason});
   }
   if(req.method==='GET'&&(path==='/api/billing/kiwify-webhook'||path==='/api/kiwify/webhook')){
     webhookLog('info','healthcheck',{method:'GET'});

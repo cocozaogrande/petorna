@@ -45,6 +45,24 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
     assert.equal((await request('/api/ai/capabilities',{cookie:cookieA})).data.available,false);
     assert.equal((await send({...order,order_id:'next-purchase'})).data.changed,true);
   });
+  await t.test('payments before signup persist and refunded orders cannot reactivate',async()=>{
+    const send=(email,status,id)=>request('/api/kiwify/webhook',{method:'POST',headers:{'X-Kiwify-Token':'local-test-secret'},body:{order_id:id,product_id:'test-ai',order_status:status,email}});
+    assert.equal((await send('early@example.com','paid','early-order')).data.reason,'awaiting_registration');
+    assert.equal((await send('early@example.com','paid','early-order')).data.reason,'duplicate');
+    const early=await account('early@example.com');
+    assert.equal((await request('/api/billing/status',{cookie:early})).data.active,true);
+    assert.equal((await request('/api/ai/capabilities',{cookie:early})).data.available,true);
+    assert.equal((await send('early@example.com','refunded','early-order')).data.changed,true);
+    assert.equal((await request('/api/billing/status',{cookie:early})).data.active,false);
+    await send('refund-first@example.com','refunded','refund-first-order');
+    await send('refund-first@example.com','paid','refund-first-order');
+    const refunded=await account('refund-first@example.com');
+    assert.equal((await request('/api/billing/status',{cookie:refunded})).data.active,false);
+    await send('refund-first@example.com','approved','refund-first-order');
+    assert.equal((await request('/api/billing/status',{cookie:refunded})).data.active,false);
+    await send('refund-first@example.com','paid','new-valid-order');
+    assert.equal((await request('/api/billing/status',{cookie:refunded})).data.active,true);
+  });
   const today=todayInSaoPaulo(),serviceDate=addCalendarDays(today,-31);
   const onboard=await request('/api/onboarding',{method:'POST',cookie:cookieA,body:{tutorName:'Ana',phone:'(11) 99999-1111',petName:'Mel',lastServiceDate:serviceDate,returnIntervalDays:30}});
   assert.equal(onboard.response.status,201);
