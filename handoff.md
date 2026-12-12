@@ -22,18 +22,18 @@
 
 ## Persistência: pendência importante
 
-- Local: SQLite sob `.data` (ou `PETORNA_DATA_DIR`). Produção tenta usar o estado no Supabase PostgreSQL via `SUPABASE_DB_URL` e `supabase-state.mjs`.
+- Local: SQLite sob `.data` (ou `PETORNA_DATA_DIR`). Produção usa Vercel Blob privado como fonte ativa por padrão. Supabase só é selecionado com `PETORNA_STATE_BACKEND=supabase` após migração conferida; veja `supabase/README.md`.
 - Em 12/12, os Runtime Logs mostraram `Supabase indisponível, usando Blob temporariamente: self-signed certificate in certificate chain`. Portanto, **não considerar o Supabase operacional em produção**. A aplicação estava usando Vercel Blob privado como fallback.
-- Investigar e corrigir a cadeia de certificados/conexão TLS do pooler Supabase sem desativar a verificação de certificados. Conferir a migração `petorna.app_state`, integridade e sincronização dos dados antes de retirar o fallback. Não presumir que o estado atual do Blob esteja no Supabase.
+- A conexão TLS do pooler Supabase e a migração de dados ainda exigem acesso às configurações reais de produção. A aplicação agora mantém o Blob como fonte explícita; não alterna automaticamente para um Supabase potencialmente desatualizado. Conferir `petorna.app_state` e a cópia antes da troca.
 - Variáveis sensíveis ficam na Vercel Production, jamais no cliente ou no repositório: `SUPABASE_DB_URL`, `BLOB_READ_WRITE_TOKEN`, `GEMINI_API_KEY`, `KIWIFY_WEBHOOK_SECRET`.
 
 ## Contas, planos e Kiwify
 
 - Cadastro e login usam contas próprias do servidor (e-mail, hash de senha e sessão por cookie HttpOnly). O Supabase é armazenamento de estado, **não Supabase Auth**. Contas novas começam suspensas até a compra aprovada.
-- O código contém `ensureTestAccountAccess()` para `petorna-test-2026@example.com`, que força acesso ao plano IA dessa conta de teste quando ela existe. As outras contas precisam de ativação pelo webhook. Revisar e remover esse bootstrap antes de tratar o fluxo de cobrança como concluído.
-- Essencial: a interface mostra R$ 24,90/mês; fallback do checkout `https://pay.kiwify.com.br/CdTVvSm`. Completo com IA: interface manda consultar preço no checkout; fallback `https://pay.kiwify.com.br/arodiPA`. As variáveis `KIWIFY_ESSENTIAL_URL` e `KIWIFY_AI_URL` podem sobrescrever esses links em produção. Confirmar valores e links reais na Vercel/Kiwify antes de divulgá-los como preços finais.
+- O bootstrap automático da conta `petorna-test-2026@example.com` foi removido do código. Qualquer acesso de teste já gravado no estado deve ser revisado separadamente. As outras contas precisam de ativação pelo webhook.
+- Essencial: a interface mostra R$ 24,90/mês; fallback do checkout `https://pay.kiwify.com.br/CdTVvSm`. Completo com IA: interface manda consultar preço no checkout; fallback `https://pay.kiwify.com.br/arodiPA`. As variáveis `KIWIFY_ESSENTIAL_URL` e `KIWIFY_AI_URL` podem sobrescrever esses links em produção. Confirmar valores e links reais na Vercel/Kiwify antes de divulgá-los como preços finais. O checkout automático agora só aparece quando `KIWIFY_WEBHOOK_SECRET`, os dois IDs de produto distintos e os dois links explícitos e distintos estão configurados; caso contrário, o botão leva ao suporte.
 - Webhook: `POST https://petornapp.vercel.app/api/kiwify/webhook` (alias `/api/billing/kiwify-webhook`). GET é apenas health check. O código aceita compra paga/aprovada e suspende em reembolso, chargeback ou cancelamento; Pix gerado não deve ativar. Há deduplicação por evento.
-- O mapeamento seguro para plano depende de `KIWIFY_ESSENTIAL_PRODUCT_ID` e `KIWIFY_AI_PRODUCT_ID`. O handoff anterior dizia que faltavam; confirmar na Vercel/Kiwify se foram configurados. Também confirmar os eventos/status reais e a inscrição dos dois produtos no webhook. O e-mail do checkout deve coincidir com o do cadastro.
+- O mapeamento seguro para plano depende de `KIWIFY_ESSENTIAL_PRODUCT_ID` e `KIWIFY_AI_PRODUCT_ID`. Não houve acesso às variáveis da Vercel/Kiwify nesta sessão; confirmar se foram configuradas e se cada link leva ao produto correto. Também confirmar os eventos/status reais e a inscrição dos dois produtos no webhook. O e-mail do checkout deve coincidir com o do cadastro.
 - Recuperação de senha tem endpoints, mas o link “esqueci minha senha” foi ocultado em `75eb1fc` porque o envio por SMTP ainda não foi confirmado em produção. Não afirmar que o e-mail de recuperação funciona sem testar SMTP.
 
 ## Segurança e próximos passos

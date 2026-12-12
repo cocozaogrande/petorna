@@ -16,8 +16,12 @@ const port = Number(process.env.PORT || 3002);
 const host = '127.0.0.1';
 const dataDir = process.env.PETORNA_DATA_DIR || (process.env.VERCEL ? join(process.env.TMPDIR || '/tmp','petorna-data') : join(root, '.data'));
 const blobConfigured=Boolean(process.env.VERCEL&&(process.env.BLOB_READ_WRITE_TOKEN||process.env.BLOB_STORE_ID));
-let blobEnabled=Boolean(blobConfigured&&!process.env.SUPABASE_DB_URL);
-let supabaseStateStore=process.env.SUPABASE_DB_URL?createSupabaseStateStore(process.env.SUPABASE_DB_URL):null;
+const stateBackend=process.env.PETORNA_STATE_BACKEND||(process.env.VERCEL?'blob':'sqlite');
+if(!['sqlite','blob','supabase'].includes(stateBackend))throw Error('PETORNA_STATE_BACKEND inválido.');
+if(process.env.VERCEL&&stateBackend==='sqlite')throw Error('SQLite não é persistente na Vercel.');
+if(stateBackend==='blob'&&!blobConfigured)throw Error('Blob não configurado para persistência.');
+let blobEnabled=stateBackend==='blob';
+let supabaseStateStore=stateBackend==='supabase'?createSupabaseStateStore(process.env.SUPABASE_DB_URL):null;
 const blobPath='state/petorna.json';
 let blobEtag=null;
 const readBlobState=async()=>{if(!blobConfigured)return null;try{const blob=await blobGet(blobPath,{access:'private',useCache:false});if(!blob?.stream)return null;const data=JSON.parse(await new Response(blob.stream).text());blobEtag=blob.etag;return data;}catch(error){if(error?.name==='BlobNotFoundError'||error?.status===404)return null;throw error;}};
@@ -35,16 +39,10 @@ const relationalMigration = await readFile(join(root, 'migrations', '001_petorna
 if (relationalMigration) sqlite.exec(relationalMigration);
 sqlite.prepare('INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(1,?)').run(new Date().toISOString());
 const stateRow=sqlite.prepare('SELECT data FROM app_state WHERE id=1').get();
-const legacyFile=join(dataDir,'db.json'),blobState=await readBlobState();
+const legacyFile=join(dataDir,'db.json'),blobState=blobEnabled?await readBlobState():null;
+if(blobEnabled&&!blobState&&process.env.PETORNA_ALLOW_EMPTY_BLOB_BOOTSTRAP!=='true')throw Error('Estado do Blob ausente. Inicialização interrompida para proteger os dados.');
 if(blobState){globalThis.petornaDb=blobState;}else if(stateRow){globalThis.petornaDb=JSON.parse(stateRow.data);}else{let initial;try{initial=JSON.parse(await readFile(legacyFile,'utf8'));}catch{initial={users:[],establishments:[],memberships:[],sessions:[],tutors:[],pets:[],services:[],bookings:[],outreachAttempts:[],aiUsage:[],subscriptions:[],migrations:[]};}globalThis.petornaDb=initial;sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?)').run(JSON.stringify(initial));}
-if(supabaseStateStore){
-  try { globalThis.petornaDb=await supabaseStateStore.initialize(globalThis.petornaDb); }
-  catch (error) {
-    console.error('[Petorna] Supabase indisponível, usando Blob temporariamente:', error.message);
-    supabaseStateStore=null;
-    blobEnabled=blobConfigured;
-  }
-}
+if(supabaseStateStore)globalThis.petornaDb=await supabaseStateStore.initialize(null);
 const ensureDbShape=(db)=>{for(const key of ['users','establishments','memberships','sessions','tutors','pets','services','bookings','outreachAttempts','aiUsage','subscriptions','aiProposals','migrations'])if(!Array.isArray(db[key]))db[key]=[];return db;};
 const tokenHash=token=>createHash('sha256').update(token).digest('hex');
 const migrateState=db=>{db=ensureDbShape(db);if(db.migrations.includes(1))return false;for(const user of db.users){if(!user.establishmentId)continue;const establishment=db.establishments.find(e=>e.id===user.establishmentId);if(establishment){establishment.messageSenderName ||= establishment.senderName || establishment.name;establishment.defaultReturnIntervalDays ||= establishment.defaultReturnDays || 30;establishment.dueSoonDays ||= 7;establishment.preferredMessageTone ||= 'warm';establishment.onboardingComplete=Boolean(establishment.onboardingComplete);establishment.accessMode ||= 'pilot';if(!db.memberships.some(m=>m.userId===user.id&&m.establishmentId===establishment.id))db.memberships.push({id:randomUUID(),userId:user.id,establishmentId:establishment.id,role:'owner',createdAt:user.createdAt||new Date().toISOString()});}}
@@ -53,7 +51,7 @@ for(const svc of db.services){svc.serviceDate ||= svc.date;svc.serviceType ||= s
 for(const establishment of db.establishments){establishment.messageSenderName ||= establishment.senderName||establishment.name;establishment.defaultReturnIntervalDays||=establishment.defaultReturnDays||30;establishment.dueSoonDays||=7;establishment.preferredMessageTone||='warm';establishment.onboardingComplete=Boolean(establishment.onboardingComplete);establishment.accessMode||='pilot';establishment.updatedAt||=establishment.createdAt||new Date().toISOString();}
 for(const session of db.sessions){if(session.token&&!session.tokenHash)session.tokenHash=tokenHash(session.token);delete session.token;}
 db.migrations.push(1);return true;};
-const runMigrations=async()=>{if(supabaseStateStore){const {state}=await supabaseStateStore.mutate(db=>migrateState(db));globalThis.petornaDb=ensureDbShape(state);return;}const db=ensureDbShape(globalThis.petornaDb);if(!migrateState(db))return;sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(JSON.stringify(db));globalThis.petornaDb=db;};
+const runMigrations=async()=>{if(supabaseStateStore){const {state}=await supabaseStateStore.mutate(db=>migrateState(db));globalThis.petornaDb=ensureDbShape(state);return;}if(blobEnabled){if(!globalThis.petornaDb.migrations?.includes(1))await mutateDb(db=>migrateState(db));return;}const db=ensureDbShape(globalThis.petornaDb);if(!migrateState(db))return;sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(JSON.stringify(db));globalThis.petornaDb=db;};
 
 const readDb = async () => {
   if(supabaseStateStore)globalThis.petornaDb=await supabaseStateStore.read();
@@ -64,11 +62,11 @@ const mutateDb = (mutator) => {
   const operation = dbQueue.then(async () => {
     if(supabaseStateStore){const {state,result}=await supabaseStateStore.mutate(db=>mutator(ensureDbShape(db)));globalThis.petornaDb=ensureDbShape(state);return result;}
     let db,result;
-    for(let attempt=0;attempt<5;attempt++){
+    for(let attempt=0;attempt<10;attempt++){
       db=structuredClone(await readDb());
       result=await mutator(db);
       try{await writeBlobState(db);break;}
-      catch(error){if(!blobEnabled||!isBlobConflict(error)||attempt===4)throw error;}
+      catch(error){if(!blobEnabled||!isBlobConflict(error)||attempt===9)throw error;await new Promise(resolve=>setTimeout(resolve,20*(attempt+1)+Math.floor(Math.random()*30)));}
     }
     const save=sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
     sqlite.exec('BEGIN IMMEDIATE');try{save.run(JSON.stringify(db));syncRelationalTables(db);sqlite.exec('COMMIT');globalThis.petornaDb=db;}catch(error){sqlite.exec('ROLLBACK');throw error;}
@@ -127,12 +125,14 @@ function kiwifyPlan(productId) {
   if (productId === ai) return 'ai';
   return null;
 }
+const billingConfigured=()=>Boolean(process.env.KIWIFY_WEBHOOK_SECRET&&process.env.KIWIFY_ESSENTIAL_PRODUCT_ID&&process.env.KIWIFY_AI_PRODUCT_ID&&process.env.KIWIFY_ESSENTIAL_PRODUCT_ID!==process.env.KIWIFY_AI_PRODUCT_ID&&process.env.KIWIFY_ESSENTIAL_URL&&process.env.KIWIFY_AI_URL&&process.env.KIWIFY_ESSENTIAL_URL!==process.env.KIWIFY_AI_URL);
 const webhookLog = (level, message, fields = {}) => {
   const entry = { at: new Date().toISOString(), service: 'petorna', event: 'kiwify_webhook', message, ...fields };
   (level === 'error' ? console.error : console.info)(JSON.stringify(entry));
 };
 const today = () => todayInSaoPaulo();
 async function ensureBootstrapAdministrator(){
+  if(process.env.VERCEL)return;
   const email=normalizeEmail(process.env.ADMIN_EMAIL),password=String(process.env.ADMIN_PASSWORD||''),businessName=clean(process.env.ADMIN_BUSINESS_NAME||'Petorna Admin',80);
   if(!/^\S+@\S+\.\S+$/.test(email)||password.length<12)return;
   await mutateDb(db=>{
@@ -144,23 +144,7 @@ async function ensureBootstrapAdministrator(){
     db.subscriptions.push({id:randomUUID(),establishmentId,provider:'bootstrap',providerCustomerId:email,providerSubscriptionId:'admin:'+userId,status:'active',plan:'ai',currentPeriodEnd:null,createdAt:now,updatedAt:now});
   });
 }
-async function ensureTestAccountAccess(){
-  const email='petorna-test-2026@example.com';
-  await mutateDb(db=>{
-    const user=db.users.find(item=>item.email===email);
-    const membership=db.memberships.find(item=>item.userId===user?.id);
-    if(!user||!membership)return;
-    const establishment=db.establishments.find(item=>item.id===membership.establishmentId);
-    if(!establishment)return;
-    establishment.accessMode='active';
-    const subscription=db.subscriptions.find(item=>item.establishmentId===establishment.id);
-    if(subscription){subscription.status='active';subscription.plan='ai';subscription.provider='test-bootstrap';subscription.updatedAt=new Date().toISOString();return;}
-    const now=new Date().toISOString();
-    db.subscriptions.push({id:randomUUID(),establishmentId:establishment.id,provider:'test-bootstrap',providerCustomerId:email,providerSubscriptionId:'test-account',status:'active',plan:'ai',currentPeriodEnd:null,createdAt:now,updatedAt:now});
-  });
-}
 await ensureBootstrapAdministrator();
-await ensureTestAccountAccess();
 const getUserContext = async (req) => {
   const token = cookies(req).petorna_session;
   if (!token) return null;
@@ -289,7 +273,7 @@ const api = async (req, res, path) => {
     const context = await requireAuth(req, res); if (!context) return;
     return json(res, 200, { user:{ id:context.user.id,name:context.user.name,email:context.user.email }, establishment:context.establishment });
   }
-  if(req.method==='GET'&&path==='/api/billing/status'){const c=await requireAuth(req,res);if(!c)return;const subscription=c.db.subscriptions.find(s=>s.establishmentId===c.establishment.id);return json(res,200,{active:c.establishment.accessMode==='active',plan:subscription?.plan||null,status:subscription?.status||'pending',checkoutEssential:checkoutUrls.essential,checkoutAi:checkoutUrls.ai});}
+  if(req.method==='GET'&&path==='/api/billing/status'){const c=await requireAuth(req,res);if(!c)return;const subscription=c.db.subscriptions.find(s=>s.establishmentId===c.establishment.id),ready=billingConfigured();return json(res,200,{active:c.establishment.accessMode==='active',plan:subscription?.plan||null,status:subscription?.status||'pending',checkoutReady:ready,checkoutEssential:ready?checkoutUrls.essential:null,checkoutAi:ready?checkoutUrls.ai:null});}
   if(path==='/api/onboarding'&&req.method==='POST'){const c=await requireAuth(req,res);if(!c)return;const b=await parseBody(req),petName=clean(b.petName,60),tutorName=clean(b.tutorName,80),phone=b.phone?normalizeBrazilPhone(b.phone):null,serviceDate=b.lastServiceDate||today();if(petName.length<2||tutorName.length<2)return json(res,400,{error:'Informe o nome do tutor e do pet.'});if(b.phone&&!phone)return json(res,400,{error:'Informe um telefone brasileiro válido com DDD.'});if(!isCalendarDate(serviceDate))return json(res,400,{error:'Data do serviço inválida.'});const days=Number(b.returnIntervalDays||c.establishment.defaultReturnIntervalDays);if(!Number.isInteger(days)||days<7||days>180)return json(res,400,{error:'Intervalo de retorno deve ficar entre 7 e 180 dias.'});let result;await mutateDb(db=>{const eid=c.establishment.id;let tutor=db.tutors.find(t=>t.establishmentId===eid&&phone&&t.phone===phone&&!t.archivedAt);if(!tutor){tutor={id:randomUUID(),establishmentId:eid,name:tutorName,phone,notes:null,contactPreference:phone?'allowed':'unknown',archivedAt:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};db.tutors.push(tutor);}const pet={id:randomUUID(),establishmentId:eid,tutorId:tutor.id,name:petName,species:clean(b.species,30)||'dog',size:clean(b.size,30)||null,usualService:clean(b.serviceType,60)||'Banho',returnIntervalDays:days,operationalNotes:null,archivedAt:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};db.pets.push(pet);const service={id:randomUUID(),establishmentId:eid,petId:pet.id,serviceDate,serviceType:clean(b.serviceType,60)||'Banho',amountCents:null,customNextReturnDate:null,notes:null,sourceBookingId:null,idempotencyKey:'onboarding:'+pet.id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};db.services.push(service);const est=db.establishments.find(x=>x.id===eid);est.onboardingComplete=true;result={tutor,pet,service};});return json(res,201,result);}
   if (path === '/api/pets') {
     const context = await requireAuth(req, res); if (!context) return;

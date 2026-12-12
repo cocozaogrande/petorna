@@ -51,3 +51,5 @@
 .app-page #assistant-input{font-size:14px;line-height:1.55;color:#f4fbf4}
 .app-page #assistant-input::placeholder{color:#9eb2a5}
 @media(max-width:900px){.app-page .app-columns{grid-template-columns:1fr}}
+
+.app-sidebar .support-link{display:block;margin-top:auto;padding:12px 0;color:var(--mint);font-size:11px;line-height:1.5;font-weight:700;overflow-wrap:anywhere}.app-sidebar .app-user{margin-top:12px}.paywall-note a{color:var(--mint);text-decoration:underline;text-underline-offset:3px}

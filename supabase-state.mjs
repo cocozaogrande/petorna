@@ -2,21 +2,21 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
-function normalizeConnectionString(value) {
-  const match = String(value).match(/^(postgres(?:ql):\/\/[^:]+:)(.+)(@[^/]+\/.*)$/);
-  if (!match) return value;
-  let password = match[2];
-  if (password.startsWith('[') && password.endsWith(']')) password = password.slice(1, -1);
-  try { password = decodeURIComponent(password); } catch {}
-  return `${match[1]}${encodeURIComponent(password)}${match[3]}`;
+export function connectionOptions(value) {
+  const url = new URL(value);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('PostgreSQL URL inválida.');
+  // pg-connection-string lets sslmode and sslrootcert replace the explicit TLS
+  // options below. Keep certificate verification under our control.
+  for (const key of ['sslmode','sslrootcert','sslcert','sslkey']) url.searchParams.delete(key);
+  const ca = process.env.SUPABASE_DB_CA?.replace(/\\n/g, '\n');
+  return {connectionString:url.toString(),ssl:{rejectUnauthorized:true,...(ca?{ca}:{})}};
 }
 
 export function createSupabaseStateStore(connectionString) {
   if (!connectionString) throw new Error('SUPABASE_DB_URL is required.');
 
   const pool = new Pool({
-    connectionString: normalizeConnectionString(connectionString),
-    ssl: { rejectUnauthorized: true },
+    ...connectionOptions(connectionString),
     max: 1,
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 10_000,
@@ -34,6 +34,7 @@ export function createSupabaseStateStore(connectionString) {
         throw new Error('Petorna Supabase migration is missing: petorna.app_state was not found.');
       }
       if (current.rows[0].data == null) {
+        if (initialState == null) throw new Error('Supabase vazio. Migre e confira o estado antes de selecionar este backend.');
         await client.query(
           'UPDATE petorna.app_state SET data = $1::jsonb, updated_at = now() WHERE id = 1',
           [JSON.stringify(initialState)],

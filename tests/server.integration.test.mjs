@@ -34,6 +34,7 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
   async function request(path,{method='GET',body,cookie,headers}={}){const response=await fetch(base+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...headers},body:body?JSON.stringify(body):undefined});let data={};try{data=await response.json();}catch{}return {response,data};}
   async function account(email){const {response}=await request('/api/auth/register',{method:'POST',body:{name:'Dona Ana',businessName:'Pet shop',email,password:'senha-forte-123'}});assert.equal(response.status,201);const cookie=response.headers.get('set-cookie').split(';')[0];return cookie;}
   const cookieA=await account('ana@example.com'),cookieB=await account('bia@example.com');
+  const billing=await request('/api/billing/status',{cookie:cookieA});assert.equal(billing.data.checkoutReady,false);assert.equal(billing.data.checkoutAi,null);
   const today=todayInSaoPaulo(),serviceDate=addCalendarDays(today,-31);
   const onboard=await request('/api/onboarding',{method:'POST',cookie:cookieA,body:{tutorName:'Ana',phone:'(11) 99999-1111',petName:'Mel',lastServiceDate:serviceDate,returnIntervalDays:30}});
   assert.equal(onboard.response.status,201);

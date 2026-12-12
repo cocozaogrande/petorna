@@ -1,18 +1,21 @@
-# Supabase setup for Petorna
+# Petorna: armazenamento e migração para Supabase
 
-This integration keeps Petorna's current account and session behavior. Supabase stores the server-side application state; end users keep signing up and logging in at Petorna. The database connection must stay on the server and must never be placed in browser JavaScript.
+O Petorna guarda contas, sessões, clientes e agenda em um único estado do servidor. Em desenvolvimento, usa SQLite. Em produção, `PETORNA_STATE_BACKEND` escolhe a fonte: `blob` (padrão) ou `supabase`. A mera presença de `SUPABASE_DB_URL` **não** troca a fonte.
 
-## Database setup
+## Estado atual e troca segura
 
-1. In the Supabase dashboard for the Petorna project, open **SQL Editor**.
-2. Run `migrations/202612110001_petorna_app_state.sql`.
-3. In **Connect**, choose the **Transaction pooler** connection string. Use the database password created with the project. Do not paste the connection string into chat or commit it.
-4. In Vercel, add `SUPABASE_DB_URL` with that connection string for **Production**. Keep the existing `BLOB_READ_WRITE_TOKEN` for the first deployment so the application can copy the current private Blob state into Supabase when the new database row is empty.
-5. Deploy the application. On startup it seeds the private Supabase row from the existing Blob once; later reads and writes use PostgreSQL transactions. Existing Petorna login credentials and sessions are carried over in the state.
-6. Confirm production works before removing the old Blob configuration. Do not remove `SUPABASE_DB_URL` after migration: doing so switches the server back to the old Blob store.
+O Blob privado permanece como fonte ativa enquanto o Supabase não tiver uma cópia conferida dos dados. Não altere `PETORNA_STATE_BACKEND` para `supabase` apenas para testar a conexão: com o Supabase vazio, o servidor interrompe a inicialização; com uma cópia antiga, as contas e registros podem ficar desatualizados. Depois de selecionar Supabase, uma falha de conexão não alterna automaticamente para Blob, pois isso poderia dividir gravações entre duas fontes.
 
-The state table is in a custom `petorna` schema, outside the Supabase Data API's default `public` schema. RLS is enabled and `anon`/`authenticated` have no grants. The server connects through the PostgreSQL pooler as the database owner.
+Para migrar em produção:
 
-## Current limits
+1. Faça backup verificável do estado do Blob e suspenda novas gravações durante a cópia.
+2. Execute `migrations/202612110001_petorna_app_state.sql` no projeto Supabase correto.
+3. Configure `SUPABASE_DB_URL` na Vercel Production com a URL do pooler, mantendo a verificação TLS. Se o pooler exigir uma CA que não está na cadeia padrão do Node, configure `SUPABASE_DB_CA` com o PEM da CA obtido do próprio projeto Supabase. Não use `rejectUnauthorized: false`.
+4. Copie o JSON do Blob para `petorna.app_state.data` em uma transação e compare contagens, IDs e dados de contas, sessões, tutores, pets, serviços e agendamentos. Verifique também que o Blob não mudou durante a cópia.
+5. Somente depois da conferência, defina `PETORNA_STATE_BACKEND=supabase` e publique. Teste login, leitura e escrita com uma conta autorizada. Mantenha o backup até confirmar estabilidade.
 
-This stores the application's current state object in one JSONB row to preserve the existing server API and account behavior during migration. It does not move login to Supabase Auth or convert application records into separate Postgres tables.
+A tabela fica em `petorna`, fora da API pública padrão do Supabase; RLS está ativado e `anon`/`authenticated` não têm acesso. O servidor conecta como proprietário do banco. Supabase Auth não é usado.
+
+## Inicialização do Blob
+
+A produção recusa iniciar com Blob ausente para evitar que uma instância crie um banco vazio por engano. Apenas na implantação inaugural de uma instalação nova, `PETORNA_ALLOW_EMPTY_BLOB_BOOTSTRAP=true` permite criar o primeiro estado; remova a variável após conferir a criação. Essa opção nunca deve ser usada para recuperar um Blob que sumiu.
