@@ -15,6 +15,7 @@ const mockGemini = `data:text/javascript,${encodeURIComponent(`
   globalThis.fetch=async (url, options)=>{
     if(new URL(url).hostname!=='generativelanguage.googleapis.com')return fetchOriginal(url,options);
     const task=JSON.parse(options.body).contents[0].parts[0].text;
+    if(task.includes('Lembre o nome que eu disse'))return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({reply:task.includes('Histórico recente')&&task.includes('Falei sobre a Mel')?'Você falou sobre a Mel.':'Não encontrei o contexto.',action:{type:'none',payload:{},summary:''}})}]}}]});
     if(!task.includes('Cadastre a tutora Nora'))return new Response(null,{status:503});
     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({
       reply:'Posso cadastrar Nora.',
@@ -50,6 +51,18 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
   const repeated=await request(`/api/bookings/${booking.data.booking.id}/complete`,{method:'POST',cookie:cookieA});assert.equal(repeated.response.status,200);assert.equal(repeated.data.alreadyConverted,true);assert.equal(repeated.data.service.id,completed.data.service.id);
   const badImport=await request('/api/import/commit',{method:'POST',cookie:cookieA,body:{rows:[{tutorName:'',phone:'x',petName:'',serviceDate:'ontem',returnIntervalDays:2,errors:[],duplicate:false}]}});assert.equal(badImport.response.status,200);assert.equal(badImport.data.created,0);assert.equal(badImport.data.errors.length,1);
   const assistant=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Quantos pets estão em atraso?'}});assert.equal(assistant.response.status,200);assert.equal(typeof assistant.data.text,'string');assert.equal(assistant.data.verified,true);
+  const remembered=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Lembre o nome que eu disse',history:[{role:'user',text:'Falei sobre a Mel'}]}});assert.equal(remembered.response.status,200);assert.match(remembered.data.text,/Mel/);
+  const createPet=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Criar pet Pipoca para Ana'}});assert.equal(createPet.response.status,200);assert.equal(createPet.data.proposedAction?.type,'create_pet');
+  const savedPet=await request('/api/ai/confirm-action',{method:'POST',cookie:cookieA,body:{proposalId:createPet.data.proposedAction.id}});assert.equal(savedPet.response.status,201);assert.equal(savedPet.data.result.pet.name,'Pipoca');
+  const removePet=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Excluir pet Pipoca'}});assert.equal(removePet.response.status,200);assert.equal(removePet.data.proposedAction?.type,'archive_pet');
+  assert.equal((await request('/api/ai/confirm-action',{method:'POST',cookie:cookieB,body:{proposalId:removePet.data.proposedAction.id}})).response.status,409);
+  assert.equal((await request('/api/ai/confirm-action',{method:'POST',cookie:cookieA,body:{proposalId:removePet.data.proposedAction.id}})).response.status,201);
+  assert.equal((await request('/api/pets',{cookie:cookieA})).data.items.some(p=>p.name==='Pipoca'),false);
+  const cancelledBooking=await request('/api/bookings/'+booking.data.booking.id,{method:'DELETE',cookie:cookieA});assert.equal(cancelledBooking.response.status,409);
+  const otherBooking=await request('/api/bookings',{method:'POST',cookie:cookieA,body:{petId,scheduledAt,serviceType:'Banho'}});assert.equal(otherBooking.response.status,201);
+  assert.equal((await request('/api/bookings/'+otherBooking.data.booking.id,{method:'DELETE',cookie:cookieB})).response.status,409);
+  assert.equal((await request('/api/bookings/'+otherBooking.data.booking.id,{method:'DELETE',cookie:cookieA})).response.status,200);
+
   await t.test('serves public assets and denies internal files', async()=>{
     for(const path of ['/server.mjs','/.env.example','/.git/config','/handoff.md']){
       assert.equal((await fetch(base+path)).status,404,path);
