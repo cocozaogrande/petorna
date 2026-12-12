@@ -137,7 +137,23 @@ async function ensureBootstrapAdministrator(){
     db.subscriptions.push({id:randomUUID(),establishmentId,provider:'bootstrap',providerCustomerId:email,providerSubscriptionId:'admin:'+userId,status:'active',plan:'ai',currentPeriodEnd:null,createdAt:now,updatedAt:now});
   });
 }
+async function ensureTestAccountAccess(){
+  const email='petorna-test-2026@example.com';
+  await mutateDb(db=>{
+    const user=db.users.find(item=>item.email===email);
+    const membership=db.memberships.find(item=>item.userId===user?.id);
+    if(!user||!membership)return;
+    const establishment=db.establishments.find(item=>item.id===membership.establishmentId);
+    if(!establishment)return;
+    establishment.accessMode='active';
+    const subscription=db.subscriptions.find(item=>item.establishmentId===establishment.id);
+    if(subscription){subscription.status='active';subscription.plan='ai';subscription.provider='test-bootstrap';subscription.updatedAt=new Date().toISOString();return;}
+    const now=new Date().toISOString();
+    db.subscriptions.push({id:randomUUID(),establishmentId:establishment.id,provider:'test-bootstrap',providerCustomerId:email,providerSubscriptionId:'test-account',status:'active',plan:'ai',currentPeriodEnd:null,createdAt:now,updatedAt:now});
+  });
+}
 await ensureBootstrapAdministrator();
+await ensureTestAccountAccess();
 const getUserContext = async (req) => {
   const token = cookies(req).petorna_session;
   if (!token) return null;
