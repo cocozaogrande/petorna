@@ -1,44 +1,45 @@
-# Petorna — handoff atual
+# Petorna — handoff de continuidade (12/12/2026)
 
-## Estado
+## Produção e repositório
 
-- Produção: https://petornapp.vercel.app
-- Deploy feito pela Vercel; produção não depende de `npm run dev`.
-- Última suíte: 10 testes passando.
+- Site: https://petornapp.vercel.app
+- Repositório: https://github.com/cocozaogrande/petorna
+- Branch de produção: `main`; push aciona deploy na Vercel.
+- Último commit de código verificado na Vercel antes deste handoff: `4444425` (`Log safe Gemini failure category`). Deploy Production estava `Ready`.
+- Entrada: `server.mjs`; função Vercel: `api/index.mjs`; rotas: `vercel.json`.
+- O worktree estava limpo antes desta atualização. Confira `git status` ao retomar. Preserve alterações locais e não publique `.env` ou segredos.
+- Não alterar a landing page (`index.html`) sem novo pedido explícito. O usuário quer melhorias no sistema, especialmente backend e IA.
 
-## Produto
+## IA: estado verificado em produção
 
-- Landing Petorna preservada e publicada.
-- Painel com tutores, pets, serviços, retornos, agenda, WhatsApp, resultados, CSV e assistente IA.
-- Essencial: R$ 29,90 — https://pay.kiwify.com.br/CdTVvSm
-- Com IA: R$ 35,90 — https://pay.kiwify.com.br/Ra07eRt
+- Em `c4c3d5b`, `POST /api/ai/ask` retornava HTTP 500 para uma conversa comum. Logs da Vercel mostraram `Vercel Blob: Precondition failed: ETag mismatch`.
+- `bc7b3f7` passou a reler o estado do Blob e reaplicar a mutação após conflito de ETag, até cinco tentativas, sem sobrescrever cegamente a gravação concorrente. `4444425` adicionou logs seguros com a categoria de falha do Gemini.
+- Após o deploy, perguntas reais à API de produção (`oi tudo bem` e pedido de ideias para organizar o pet shop) retornaram HTTP 200 e respostas do Gemini, sem o marcador `fallback`.
+- A suíte local `npm test` passou: 12 testes. Ela não cobre concorrência no Blob; os testes reais da API foram sequenciais. Monitorar novos erros de ETag.
+- `ai-system-prompt.mjs` contém o prompt operacional. O Gemini é chamado apenas no servidor com `GEMINI_API_KEY`; modelo padrão `gemini-flash-lite-latest`.
+- Plano com IA pode conversar e propor criação de tutor, pet, serviço e agendamento. A proposta precisa de confirmação explícita em `/api/ai/confirm` antes de gravar. `localAssistantAction` também cobre pedidos simples de cadastro. O bloqueio do plano Essencial existe nas rotas POST `/api/ai/*` e em `/api/ai/capabilities`.
+- Se voltar a falhar, reproduzir com uma conta de teste autorizada e inspecionar os Runtime Logs do deploy atual na Vercel. Diferenciar `fallback:true` de resposta efetiva do Gemini.
 
-## IA
+## Persistência: pendência importante
 
-- Gemini fica somente no servidor, usando `gemini-flash-lite-latest`.
-- `ai-system-prompt.mjs` contém 515 linhas de regras operacionais.
-- A IA pode propor tutor, pet, serviço ou agendamento, mas exige confirmação antes de salvar.
-- Datas e elegibilidade continuam calculadas pelo servidor.
+- Local: SQLite sob `.data` (ou `PETORNA_DATA_DIR`). Produção tenta usar o estado no Supabase PostgreSQL via `SUPABASE_DB_URL` e `supabase-state.mjs`.
+- Em 12/12, os Runtime Logs mostraram `Supabase indisponível, usando Blob temporariamente: self-signed certificate in certificate chain`. Portanto, **não considerar o Supabase operacional em produção**. A aplicação estava usando Vercel Blob privado como fallback.
+- Investigar e corrigir a cadeia de certificados/conexão TLS do pooler Supabase sem desativar a verificação de certificados. Conferir a migração `petorna.app_state`, integridade e sincronização dos dados antes de retirar o fallback. Não presumir que o estado atual do Blob esteja no Supabase.
+- Variáveis sensíveis ficam na Vercel Production, jamais no cliente ou no repositório: `SUPABASE_DB_URL`, `BLOB_READ_WRITE_TOKEN`, `GEMINI_API_KEY`, `KIWIFY_WEBHOOK_SECRET`.
 
-## Dados e acesso
+## Contas, planos e Kiwify
 
-- SQLite é usado localmente; produção usa Vercel Blob privado `petorna-data`, vinculado somente a Production.
-- Sessões usam cookie HttpOnly, SameSite Strict e Secure em produção.
-- Conta administrativa de teste: `admin@petorna.app` / `qpSEHqX3xI5YrDen3YbODjUl`.
-- A conta está ativa no plano IA.
+- Cadastro e login usam contas próprias do servidor (e-mail, hash de senha e sessão por cookie HttpOnly). O Supabase é armazenamento de estado, **não Supabase Auth**. Contas novas começam suspensas até a compra aprovada.
+- O código contém `ensureTestAccountAccess()` para `petorna-test-2026@example.com`, que força acesso ao plano IA dessa conta de teste quando ela existe. As outras contas precisam de ativação pelo webhook. Revisar e remover esse bootstrap antes de tratar o fluxo de cobrança como concluído.
+- Essencial: a interface mostra R$ 24,90/mês; fallback do checkout `https://pay.kiwify.com.br/CdTVvSm`. Completo com IA: interface manda consultar preço no checkout; fallback `https://pay.kiwify.com.br/arodiPA`. As variáveis `KIWIFY_ESSENTIAL_URL` e `KIWIFY_AI_URL` podem sobrescrever esses links em produção. Confirmar valores e links reais na Vercel/Kiwify antes de divulgá-los como preços finais.
+- Webhook: `POST https://petornapp.vercel.app/api/kiwify/webhook` (alias `/api/billing/kiwify-webhook`). GET é apenas health check. O código aceita compra paga/aprovada e suspende em reembolso, chargeback ou cancelamento; Pix gerado não deve ativar. Há deduplicação por evento.
+- O mapeamento seguro para plano depende de `KIWIFY_ESSENTIAL_PRODUCT_ID` e `KIWIFY_AI_PRODUCT_ID`. O handoff anterior dizia que faltavam; confirmar na Vercel/Kiwify se foram configurados. Também confirmar os eventos/status reais e a inscrição dos dois produtos no webhook. O e-mail do checkout deve coincidir com o do cadastro.
+- Recuperação de senha tem endpoints, mas o link “esqueci minha senha” foi ocultado em `75eb1fc` porque o envio por SMTP ainda não foi confirmado em produção. Não afirmar que o e-mail de recuperação funciona sem testar SMTP.
 
-## Kiwify
+## Segurança e próximos passos
 
-- Endpoint: `https://petornapp.vercel.app/api/kiwify/webhook`
-- Token atual na Vercel: `db6p53rllvr`.
-- O endpoint aceita token em header/URL e HMAC SHA-1/SHA-256.
-- Testes da Kiwify ainda não apareceram nos logs da Vercel; conferir “Ver logs” no próprio webhook.
-- Ainda faltam os IDs dos produtos Kiwify para liberar planos automaticamente por evento.
-
-## Segurança
-
-Nunca publique `.env`, `BLOB_READ_WRITE_TOKEN`, chaves Gemini, tokens Kiwify ou senhas. Use `.env.example` como referência.
-
-## Próximo passo
-
-Reenviar o teste na Kiwify e abrir “Ver logs”. Se houver erro, usar o status e corpo da resposta para o próximo ajuste.
+1. **Rotacionar credenciais expostas:** uma versão anterior de `handoff.md` continha senha administrativa e token do webhook em texto puro no histórico Git. Este arquivo não os repete; editar o arquivo não remove o histórico. Rotacionar esses segredos na origem e na Vercel, e verificar se a conta administrativa ainda precisa existir.
+2. Corrigir o TLS do Supabase, confirmar que a produção usa o estado esperado e testar leitura/escrita sem perda de dados.
+3. Confirmar IDs de produto, eventos e fluxo real de compra Kiwify: Pix pendente, aprovação, evento repetido, reembolso e cancelamento.
+4. Testar a IA na interface e API com conversa, proposta e confirmação de criação para tutor, pet, serviço e agendamento; testar plano Essencial bloqueado. Verificar logs e resultado do Gemini, não só HTTP 200.
+5. Antes de novo deploy, revisar `git diff`, preservar alterações existentes e confirmar que `index.html` não foi alterado.
