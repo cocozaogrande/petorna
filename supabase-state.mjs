@@ -2,11 +2,20 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
+function normalizeConnectionString(value) {
+  const match = String(value).match(/^(postgres(?:ql):\/\/[^:]+:)(.+)(@[^/]+\/.*)$/);
+  if (!match) return value;
+  let password = match[2];
+  if (password.startsWith('[') && password.endsWith(']')) password = password.slice(1, -1);
+  try { password = decodeURIComponent(password); } catch {}
+  return `${match[1]}${encodeURIComponent(password)}${match[3]}`;
+}
+
 export function createSupabaseStateStore(connectionString) {
   if (!connectionString) throw new Error('SUPABASE_DB_URL is required.');
 
   const pool = new Pool({
-    connectionString,
+    connectionString: normalizeConnectionString(connectionString),
     ssl: { rejectUnauthorized: true },
     max: 1,
     connectionTimeoutMillis: 10_000,
