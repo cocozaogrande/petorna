@@ -4,7 +4,7 @@ import { extname, join, normalize, relative, isAbsolute } from 'node:path';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, createHmac } from 'node:crypto';
-import { get as blobGet, put as blobPut, head as blobHead } from '@vercel/blob';
+import { get as blobGet, put as blobPut } from '@vercel/blob';
 import { createSupabaseStateStore } from './supabase-state.mjs';
 import { isCalendarDate, todayInSaoPaulo, addCalendarDays, normalizeBrazilPhone, calculateOpportunities, buildWhatsAppMessage, whatsAppUrl, metricsForPeriod } from './domain.mjs';
 import { PETORNA_SYSTEM_PROMPT } from './ai-system-prompt.mjs';
@@ -21,7 +21,8 @@ let supabaseStateStore=process.env.SUPABASE_DB_URL?createSupabaseStateStore(proc
 const blobPath='state/petorna.json';
 let blobEtag=null;
 const readBlobState=async()=>{if(!blobConfigured)return null;try{const blob=await blobGet(blobPath,{access:'private',useCache:false});if(!blob?.stream)return null;const data=JSON.parse(await new Response(blob.stream).text());blobEtag=blob.etag;return data;}catch(error){if(error?.name==='BlobNotFoundError'||error?.status===404)return null;throw error;}};
-const writeBlobState=async(data)=>{if(!blobEnabled)return;const options={access:'private',allowOverwrite:true,addRandomSuffix:false,contentType:'application/json',cacheControlMaxAge:60};let saved;try{saved=await blobPut(blobPath,JSON.stringify(data),{...options,...(blobEtag?{ifMatch:blobEtag}:{})});}catch(error){if(error?.status!==412&&error?.code!=='PRECONDITION_FAILED')throw error;saved=await blobPut(blobPath,JSON.stringify(data),options);}blobEtag=(await blobHead(saved.url,{access:'private'})).etag;};
+const isBlobConflict=error=>error?.name==='BlobPreconditionFailedError'||error?.status===412||error?.code==='PRECONDITION_FAILED';
+const writeBlobState=async(data)=>{if(!blobEnabled)return;const options={access:'private',allowOverwrite:true,addRandomSuffix:false,contentType:'application/json',cacheControlMaxAge:60};const saved=await blobPut(blobPath,JSON.stringify(data),{...options,...(blobEtag?{ifMatch:blobEtag}:{})});blobEtag=saved.etag;};
 const dbFile = join(dataDir, 'petorna.sqlite');
 const types = { '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.json':'application/json; charset=utf-8' };
 const authAttempts = new Map();
@@ -56,14 +57,20 @@ const runMigrations=async()=>{if(supabaseStateStore){const {state}=await supabas
 
 const readDb = async () => {
   if(supabaseStateStore)globalThis.petornaDb=await supabaseStateStore.read();
+  else if(blobEnabled)globalThis.petornaDb=await readBlobState()||globalThis.petornaDb;
   return ensureDbShape(globalThis.petornaDb);
 };
 const mutateDb = (mutator) => {
   const operation = dbQueue.then(async () => {
     if(supabaseStateStore){const {state,result}=await supabaseStateStore.mutate(db=>mutator(ensureDbShape(db)));globalThis.petornaDb=ensureDbShape(state);return result;}
-    const db = structuredClone(await readDb());
-    const result = await mutator(db);
-    await writeBlobState(db);const save=sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
+    let db,result;
+    for(let attempt=0;attempt<5;attempt++){
+      db=structuredClone(await readDb());
+      result=await mutator(db);
+      try{await writeBlobState(db);break;}
+      catch(error){if(!blobEnabled||!isBlobConflict(error)||attempt===4)throw error;}
+    }
+    const save=sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
     sqlite.exec('BEGIN IMMEDIATE');try{save.run(JSON.stringify(db));syncRelationalTables(db);sqlite.exec('COMMIT');globalThis.petornaDb=db;}catch(error){sqlite.exec('ROLLBACK');throw error;}
     return result;
   });
