@@ -59,7 +59,7 @@ form?.addEventListener('submit', async (event) => {
     if (!response.ok) throw new Error(result.error || 'Não foi possível continuar.');
     message.textContent = page === 'register' ? 'Conta criada. Preparando seu painel…' : 'Entrada confirmada. Abrindo seu painel…';
     message.className = 'form-message success show';
-    setTimeout(() => location.href = '/app', 550);
+    setTimeout(() => location.href = page === 'register' ? '/app?planos=1' : '/app', 550);
   } catch (error) {
     message.textContent = error.message;
     message.className = 'form-message error show';

@@ -10,10 +10,22 @@ import { addCalendarDays, todayInSaoPaulo } from '../domain.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 async function unusedPort(){const probe=createServer();await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));const {port}=probe.address();await new Promise(resolve=>probe.close(resolve));return port;}
+const mockGemini = `data:text/javascript,${encodeURIComponent(`
+  const fetchOriginal=globalThis.fetch;
+  globalThis.fetch=async (url, options)=>{
+    if(new URL(url).hostname!=='generativelanguage.googleapis.com')return fetchOriginal(url,options);
+    const task=JSON.parse(options.body).contents[0].parts[0].text;
+    if(!task.includes('Cadastre a tutora Nora'))return new Response(null,{status:503});
+    return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({
+      reply:'Posso cadastrar Nora.',
+      action:{type:'create_tutor',summary:'Cadastrar Nora',payload:{name:'Nora'}}
+    })}]}}]});
+  };
+`)}`;
 test('HTTP system isolates tenants, records explicit outreach and converts a booking once', {timeout:30_000}, async t=>{
   const dataDir=join(root,'.test-data',randomUUID()),port=await unusedPort(),base=`http://127.0.0.1:${port}`;
   await mkdir(dataDir,{recursive:true});
-  const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),PETORNA_DATA_DIR:dataDir,PILOT_ACCESS:'true',GEMINI_API_KEY:'',KIWIFY_WEBHOOK_SECRET:'local-test-secret',KIWIFY_AI_PRODUCT_ID:'test-ai',KIWIFY_ESSENTIAL_PRODUCT_ID:'test-essential'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import',mockGemini,'server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),PETORNA_DATA_DIR:dataDir,PILOT_ACCESS:'true',GEMINI_API_KEY:'test-key',KIWIFY_WEBHOOK_SECRET:'local-test-secret',KIWIFY_AI_PRODUCT_ID:'test-ai',KIWIFY_ESSENTIAL_PRODUCT_ID:'test-essential'},stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',b=>logs+=b);child.stderr.on('data',b=>logs+=b);
   t.after(async()=>{child.kill();await new Promise(resolve=>child.once('exit',resolve));await rm(dataDir,{recursive:true,force:true});});
   let ready=false;for(let i=0;i<100;i++){if(child.exitCode!==null)break;try{const response=await fetch(base);if(response.ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,50));}
@@ -37,7 +49,7 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
   const completed=await request(`/api/bookings/${booking.data.booking.id}/complete`,{method:'POST',cookie:cookieA});assert.equal(completed.response.status,200);
   const repeated=await request(`/api/bookings/${booking.data.booking.id}/complete`,{method:'POST',cookie:cookieA});assert.equal(repeated.response.status,200);assert.equal(repeated.data.alreadyConverted,true);assert.equal(repeated.data.service.id,completed.data.service.id);
   const badImport=await request('/api/import/commit',{method:'POST',cookie:cookieA,body:{rows:[{tutorName:'',phone:'x',petName:'',serviceDate:'ontem',returnIntervalDays:2,errors:[],duplicate:false}]}});assert.equal(badImport.response.status,200);assert.equal(badImport.data.created,0);assert.equal(badImport.data.errors.length,1);
-  const assistant=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Quantos pets estão em atraso?'}});assert.equal(assistant.response.status,200);assert.equal(typeof assistant.data.text,'string');assert.equal(assistant.data.fallback,true);
+  const assistant=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Quantos pets estão em atraso?'}});assert.equal(assistant.response.status,200);assert.equal(typeof assistant.data.text,'string');assert.equal(assistant.data.verified,true);
   await t.test('serves public assets and denies internal files', async()=>{
     for(const path of ['/server.mjs','/.env.example','/.git/config','/handoff.md']){
       assert.equal((await fetch(base+path)).status,404,path);
@@ -56,6 +68,18 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
       assert.equal(response.status,200);
       assert.equal(data.changed,true);
     }
+    for(const [product,status,reason] of [
+      ['unknown-product','paid','unknown_product'],
+      ['test-ai','pix_generated',null],
+    ]){
+      const {response,data}=await request('/api/kiwify/webhook',{
+        method:'POST',headers:{'X-Kiwify-Token':'local-test-secret'},
+        body:{event_id:product,product_id:product,order_status:status,email:'bia@example.com'},
+      });
+      assert.equal(response.status,200);
+      if(reason)assert.equal(data.reason,reason);
+      else assert.equal(data.ignored,true);
+    }
     await payment('essential-payment','test-essential','paid');
     const capabilities=await request('/api/ai/capabilities',{cookie:cookieB});
     assert.equal(capabilities.data.available,false);
@@ -68,6 +92,23 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
     const ask=body=>request('/api/ai/ask',{method:'POST',cookie:cookieB,body});
     assert.equal((await ask({question:' '})).response.status,400);
     assert.equal((await ask({question:'Quantos pets estão em atraso?'})).response.status,200);
+    const invented=await request('/api/ai/confirm-action',{
+      method:'POST',cookie:cookieB,body:{proposalId:'unknown',action:{type:'create_tutor',payload:{name:'Teste'}}},
+    });
+    assert.equal(invented.response.status,409);
+    const proposal=(await ask({question:'Cadastre a tutora Nora'})).data.proposedAction;
+    assert.ok(proposal.id);
+    const confirm=(cookie)=>request('/api/ai/confirm-action',{method:'POST',cookie,body:{
+      proposalId:proposal.id,action:{type:'create_tutor',payload:{name:'Alterado'}},
+    }});
+    const otherSession=await request('/api/auth/login',{method:'POST',body:{
+      email:'bia@example.com',password:'senha-forte-123',
+    }});
+    const otherCookie=otherSession.response.headers.get('set-cookie').split(';')[0];
+    assert.equal((await confirm(otherCookie)).response.status,409);
+    const attempts=await Promise.all([confirm(cookieB),confirm(cookieB)]);
+    assert.deepEqual(attempts.map(attempt=>attempt.response.status).sort(),[201,409]);
+    assert.equal(attempts.find(attempt=>attempt.response.status===201).data.result.tutor.name,'Nora');
     await payment('complete-refund','test-ai','refunded');
     assert.equal((await ask({question:'Quantos pets estão em atraso?'})).response.status,403);
   });
