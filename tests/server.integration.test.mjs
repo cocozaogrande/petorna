@@ -34,7 +34,17 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
   async function request(path,{method='GET',body,cookie,headers}={}){const response=await fetch(base+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...headers},body:body?JSON.stringify(body):undefined});let data={};try{data=await response.json();}catch{}return {response,data};}
   async function account(email){const {response}=await request('/api/auth/register',{method:'POST',body:{name:'Dona Ana',businessName:'Pet shop',email,password:'senha-forte-123'}});assert.equal(response.status,201);const cookie=response.headers.get('set-cookie').split(';')[0];return cookie;}
   const cookieA=await account('ana@example.com'),cookieB=await account('bia@example.com');
-  const billing=await request('/api/billing/status',{cookie:cookieA});assert.equal(billing.data.checkoutReady,false);assert.equal(billing.data.checkoutAi,null);
+  const billing=await request('/api/billing/status',{cookie:cookieA});assert.equal(billing.data.checkoutReady,true);assert.match(billing.data.checkoutAi,/arodiPA/);
+  await t.test('real Kiwify product offers unlock AI and refund the same order',async()=>{
+    const order={order_id:'real-shape-order',order_status:'paid',Product:{product_id:'036f2b70-eb59-11f1-ac7b-abfe8acf6727',product_offer_id:'2e7538f7-a428-400a-9533-db8f83853c10'},Customer:{email:'ana@example.com'},checkout_link:'arodiPA'};
+    const send=body=>request('/api/kiwify/webhook',{method:'POST',headers:{'X-Kiwify-Token':'local-test-secret'},body});
+    assert.equal((await send(order)).data.changed,true);
+    assert.equal((await request('/api/ai/capabilities',{cookie:cookieA})).data.available,true);
+    assert.equal((await send(order)).data.reason,'duplicate');
+    assert.equal((await send({order:{...order,order_status:'refunded'}})).data.changed,true);
+    assert.equal((await request('/api/ai/capabilities',{cookie:cookieA})).data.available,false);
+    assert.equal((await send({...order,order_id:'next-purchase'})).data.changed,true);
+  });
   const today=todayInSaoPaulo(),serviceDate=addCalendarDays(today,-31);
   const onboard=await request('/api/onboarding',{method:'POST',cookie:cookieA,body:{tutorName:'Ana',phone:'(11) 99999-1111',petName:'Mel',lastServiceDate:serviceDate,returnIntervalDays:30}});
   assert.equal(onboard.response.status,201);
