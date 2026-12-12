@@ -16,8 +16,8 @@ const port = Number(process.env.PORT || 3002);
 const host = '127.0.0.1';
 const dataDir = process.env.PETORNA_DATA_DIR || (process.env.VERCEL ? join(process.env.TMPDIR || '/tmp','petorna-data') : join(root, '.data'));
 const blobConfigured=Boolean(process.env.VERCEL&&(process.env.BLOB_READ_WRITE_TOKEN||process.env.BLOB_STORE_ID));
-const blobEnabled=Boolean(blobConfigured&&!process.env.SUPABASE_DB_URL);
-const supabaseStateStore=process.env.SUPABASE_DB_URL?createSupabaseStateStore(process.env.SUPABASE_DB_URL):null;
+let blobEnabled=Boolean(blobConfigured&&!process.env.SUPABASE_DB_URL);
+let supabaseStateStore=process.env.SUPABASE_DB_URL?createSupabaseStateStore(process.env.SUPABASE_DB_URL):null;
 const blobPath='state/petorna.json';
 let blobEtag=null;
 const readBlobState=async()=>{if(!blobConfigured)return null;try{const blob=await blobGet(blobPath,{access:'private',useCache:false});if(!blob?.stream)return null;const data=JSON.parse(await new Response(blob.stream).text());blobEtag=blob.etag;return data;}catch(error){if(error?.name==='BlobNotFoundError'||error?.status===404)return null;throw error;}};
@@ -36,7 +36,14 @@ sqlite.prepare('INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALU
 const stateRow=sqlite.prepare('SELECT data FROM app_state WHERE id=1').get();
 const legacyFile=join(dataDir,'db.json'),blobState=await readBlobState();
 if(blobState){globalThis.petornaDb=blobState;}else if(stateRow){globalThis.petornaDb=JSON.parse(stateRow.data);}else{let initial;try{initial=JSON.parse(await readFile(legacyFile,'utf8'));}catch{initial={users:[],establishments:[],memberships:[],sessions:[],tutors:[],pets:[],services:[],bookings:[],outreachAttempts:[],aiUsage:[],subscriptions:[],migrations:[]};}globalThis.petornaDb=initial;sqlite.prepare('INSERT INTO app_state(id,data) VALUES(1,?)').run(JSON.stringify(initial));}
-if(supabaseStateStore)globalThis.petornaDb=await supabaseStateStore.initialize(globalThis.petornaDb);
+if(supabaseStateStore){
+  try { globalThis.petornaDb=await supabaseStateStore.initialize(globalThis.petornaDb); }
+  catch (error) {
+    console.error('[Petorna] Supabase indisponível, usando Blob temporariamente:', error.message);
+    supabaseStateStore=null;
+    blobEnabled=blobConfigured;
+  }
+}
 const ensureDbShape=(db)=>{for(const key of ['users','establishments','memberships','sessions','tutors','pets','services','bookings','outreachAttempts','aiUsage','subscriptions','aiProposals','migrations'])if(!Array.isArray(db[key]))db[key]=[];return db;};
 const tokenHash=token=>createHash('sha256').update(token).digest('hex');
 const migrateState=db=>{db=ensureDbShape(db);if(db.migrations.includes(1))return false;for(const user of db.users){if(!user.establishmentId)continue;const establishment=db.establishments.find(e=>e.id===user.establishmentId);if(establishment){establishment.messageSenderName ||= establishment.senderName || establishment.name;establishment.defaultReturnIntervalDays ||= establishment.defaultReturnDays || 30;establishment.dueSoonDays ||= 7;establishment.preferredMessageTone ||= 'warm';establishment.onboardingComplete=Boolean(establishment.onboardingComplete);establishment.accessMode ||= 'pilot';if(!db.memberships.some(m=>m.userId===user.id&&m.establishmentId===establishment.id))db.memberships.push({id:randomUUID(),userId:user.id,establishmentId:establishment.id,role:'owner',createdAt:user.createdAt||new Date().toISOString()});}}
