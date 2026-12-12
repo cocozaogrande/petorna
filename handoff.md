@@ -50,3 +50,5 @@
 - Teste sintético assinado em produção verificou Pix pendente, aprovação, plano IA, chamada da IA, repetição e reembolso. Nenhuma compra/cobrança real foi feita; conta de teste terminou sem acesso pago.
 - Pagamentos anteriores ao cadastro agora ficam persistidos em `pendingPayments` e são associados no cadastro com o mesmo e-mail. Reembolso anterior ao cadastro impede ativação; aprovação atrasada do mesmo pedido cancelado não reativa a assinatura.
 - Suíte local: 17 testes passando. Supabase permanece sem migração: consulta ao painel encontrou `app_state.data` nulo. Produção continua explicitamente no Blob.
+- Publicação final: commit `6bffaab` na branch `main`; status do deploy Vercel verificado como `success`.
+- Verificação sintética adicional em produção confirmou pagamento antes do cadastro: evento fica pendente, o cadastro com o mesmo e-mail ativa o plano IA, e o reembolso bloqueia novamente o acesso. Nenhuma cobrança real foi feita.
