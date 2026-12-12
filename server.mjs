@@ -7,7 +7,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { get as blobGet, put as blobPut, head as blobHead } from '@vercel/blob';
 import { createSupabaseStateStore } from './supabase-state.mjs';
 import { isCalendarDate, todayInSaoPaulo, addCalendarDays, normalizeBrazilPhone, calculateOpportunities, buildWhatsAppMessage, whatsAppUrl, metricsForPeriod } from './domain.mjs';
-import { PETORNA_SYSTEM_PROMPT, PETORNA_SYSTEM_PROMPT_LINES } from './ai-system-prompt.mjs';
+import { PETORNA_SYSTEM_PROMPT } from './ai-system-prompt.mjs';
 
 const root = process.cwd();
 const envFile=await readFile(join(root,'.env'),'utf8').catch(()=> '');
@@ -130,6 +130,15 @@ const getUserContext = async (req) => {
   return user && establishment ? { user, establishment, db, token } : null;
 };
 const requireAuth = async (req, res) => { const context = await getUserContext(req); if (!context) {json(res, 401, { error:'Sua sessão expirou. Entre novamente.' });return null;}if(req.method!=='GET'&&context.establishment.accessMode==='suspended'){json(res,403,{error:'O acesso deste estabelecimento está pausado.'});return null;}return context; };
+function hasAiAccess(context) {
+  const { db, establishment } = context;
+  if (establishment.accessMode === 'suspended') return false;
+  const subscription = db.subscriptions.find(item => item.establishmentId === establishment.id);
+  if (subscription) return subscription.status === 'active' && subscription.plan === 'ai';
+  return !process.env.VERCEL && process.env.NODE_ENV !== 'production' && establishment.accessMode === 'pilot';
+}
+
+const aiAccessError = 'A assistente está disponível no Plano Completo ativo.';
 const rateLimited = (req,scope='auth',limit=12) => {
   const key = scope+':'+(req.socket.remoteAddress || 'local');
   const now = Date.now();
@@ -290,9 +299,9 @@ const api = async (req, res, path) => {
     return json(res,200,{created,errors});
   }
   if(path==='/api/results'&&req.method==='GET'){const c=await requireAuth(req,res);if(!c)return;const url=urlFrom(req),from=url.searchParams.get('from')||addCalendarDays(today(),-30),to=url.searchParams.get('to')||today();if(!isCalendarDate(from)||!isCalendarDate(to)||from>to)return json(res,400,{error:'Período inválido.'});const eid=c.establishment.id;return json(res,200,metricsForPeriod({services:c.db.services.filter(x=>x.establishmentId===eid),bookings:c.db.bookings.filter(x=>x.establishmentId===eid),outreachAttempts:c.db.outreachAttempts.filter(x=>x.establishmentId===eid),pets:c.db.pets.filter(x=>x.establishmentId===eid),tutors:c.db.tutors.filter(x=>x.establishmentId===eid),establishment:c.establishment,from,to}));}
-  if(path==='/api/ai/capabilities'&&req.method==='GET'){const c=await requireAuth(req,res);if(!c)return;return json(res,200,{configured:Boolean(process.env.GEMINI_API_KEY),actions:aiExamples,promptLines:PETORNA_SYSTEM_PROMPT_LINES,notice:process.env.GEMINI_API_KEY?'Assistente conectada com ações sempre sujeitas à sua confirmação.':'Assistente em modo básico.'});}
+  if(path==='/api/ai/capabilities'&&req.method==='GET'){const c=await requireAuth(req,res);if(!c)return;if(!hasAiAccess(c))return json(res,200,{available:false,configured:false,notice:aiAccessError});return json(res,200,{available:true,configured:Boolean(process.env.GEMINI_API_KEY),actions:aiExamples,notice:process.env.GEMINI_API_KEY?'Assistente conectada com ações sempre sujeitas à sua confirmação.':'Assistente em modo básico.'});}
   if(path==='/api/ai/confirm-action'&&req.method==='POST'){
-    const c=await requireAuth(req,res);if(!c)return;const b=await parseBody(req),action=b.action||{},payload=action.payload||{},eid=c.establishment.id,now=new Date().toISOString();
+    const c=await requireAuth(req,res);if(!c)return;if(!hasAiAccess(c))return json(res,403,{error:aiAccessError});const b=await parseBody(req),action=b.action||{},payload=action.payload||{},eid=c.establishment.id,now=new Date().toISOString();
     if(!['create_tutor','create_pet','create_service','create_booking'].includes(action.type))return json(res,400,{error:'Ação da assistente inválida.'});
     let result;
     await mutateDb(db=>{
@@ -315,27 +324,42 @@ const api = async (req, res, path) => {
     });
     return json(res,201,{ok:true,result,message:'Registro criado depois da sua confirmação.'});
   }
-  if(path.startsWith('/api/ai/')&&req.method==='POST'){const c=await requireAuth(req,res);if(!c)return;const b=await parseBody(req);const periodStart=addCalendarDays(today(),-30);const used=c.db.aiUsage.filter(x=>x.establishmentId===c.establishment.id&&x.createdAt>=periodStart).length;if(used>=Number(process.env.AI_MONTHLY_LIMIT||100))return json(res,429,{error:'Limite mensal de consultas do piloto atingido.'});const eid=c.establishment.id;const records={pets:c.db.pets.filter(x=>x.establishmentId===eid&&!x.archivedAt),tutors:c.db.tutors.filter(x=>x.establishmentId===eid&&!x.archivedAt),services:c.db.services.filter(x=>x.establishmentId===eid),bookings:c.db.bookings.filter(x=>x.establishmentId===eid),outreachAttempts:c.db.outreachAttempts.filter(x=>x.establishmentId===eid)};const opportunities=calculateOpportunities({establishment:c.establishment,...records});let verified;if(path==='/api/ai/messages'){const p=records.pets.find(x=>x.id===b.petId),t=records.tutors.find(x=>x.id===p?.tutorId),o=opportunities.find(x=>x.pet.id===p?.id);if(!o?.eligible)return json(res,409,{error:'Pet não elegível para contato no momento.'});verified={tutorName:t.name,petName:p.name,serviceName:o.latestService.serviceType,senderName:c.establishment.messageSenderName};}
-const action=path.split('/').at(-1);if(!['ask','messages','prioritize'].includes(action))return json(res,404,{error:'Ação da assistente não encontrada.'});let answer;
+  if(path.startsWith('/api/ai/')&&req.method==='POST'){const c=await requireAuth(req,res);if(!c)return;if(!hasAiAccess(c))return json(res,403,{error:aiAccessError});const b=await parseBody(req);const eid=c.establishment.id;const records={pets:c.db.pets.filter(x=>x.establishmentId===eid&&!x.archivedAt),tutors:c.db.tutors.filter(x=>x.establishmentId===eid&&!x.archivedAt),services:c.db.services.filter(x=>x.establishmentId===eid),bookings:c.db.bookings.filter(x=>x.establishmentId===eid),outreachAttempts:c.db.outreachAttempts.filter(x=>x.establishmentId===eid)};const opportunities=calculateOpportunities({establishment:c.establishment,...records});let verified;if(path==='/api/ai/messages'){const p=records.pets.find(x=>x.id===b.petId),t=records.tutors.find(x=>x.id===p?.tutorId),o=opportunities.find(x=>x.pet.id===p?.id);if(!o?.eligible)return json(res,409,{error:'Pet não elegível para contato no momento.'});verified={tutorName:t.name,petName:p.name,serviceName:o.latestService.serviceType,senderName:c.establishment.messageSenderName};}
+const action=path.split('/').at(-1);if(!['ask','messages','prioritize'].includes(action))return json(res,404,{error:'Ação da assistente não encontrada.'});if(action==='ask'&&(typeof b.question!=='string'||!b.question.trim()||b.question.length>500))return json(res,400,{error:'Digite uma pergunta de até 500 caracteres.'});
+const periodStart=new Date(Date.now()-30*86400_000).toISOString();
+const limit=Number(process.env.AI_MONTHLY_LIMIT||100);
+const reserved=await mutateDb(db=>{
+  const used=db.aiUsage.filter(row=>row.establishmentId===eid&&row.createdAt>=periodStart).length;
+  if(used>=(Number.isSafeInteger(limit)&&limit>0?limit:100))return false;
+  db.aiUsage.push({id:randomUUID(),establishmentId:eid,userId:c.user.id,actionType:action,usageUnits:1,createdAt:new Date().toISOString()});
+  return true;
+});
+if(!reserved)return json(res,429,{error:'Limite de consultas dos últimos 30 dias atingido.'});
+let answer;
 if(action==='ask'){const known=verifiedAssistantAnswer(b.question,records,opportunities);if(known)answer={text:known,fallback:!Boolean(process.env.GEMINI_API_KEY),verified:true};}
-try{if(!answer&&process.env.GEMINI_API_KEY){const minimal=action==='messages'?verified:{question:clean(b.question,500),tutors:records.tutors.slice(0,50).map(x=>({id:x.id,name:x.name,contactPreference:x.contactPreference})),pets:records.pets.slice(0,80).map(x=>({id:x.id,name:x.name,tutorId:x.tutorId,usualService:x.usualService,returnIntervalDays:x.returnIntervalDays})),eligiblePets:opportunities.filter(x=>x.eligible).slice(0,20).map(x=>({petId:x.pet.id,petName:x.pet.name,dueDate:x.expectedReturnDate,lastService:x.latestService.serviceDate})),verifiedCounts:{pets:records.pets.length,tutors:records.tutors.length,eligible:opportunities.filter(x=>x.eligible).length,overdue:opportunities.filter(x=>x.status==='overdue').length,services:records.services.length}};answer=await callGemini(action,minimal,b);}}catch(error){console.error('[Petorna] Gemini fallback:',error.message);answer=null;}
-if(!answer){if(action==='messages')answer={options:['warm','short','professional'].map(tone=>buildWhatsAppMessage({...verified,tone})),fallback:true};else if(action==='prioritize')answer={text:opportunities.filter(x=>x.eligible).sort((a,b)=>a.expectedReturnDate.localeCompare(b.expectedReturnDate)).slice(0,5).map(o=>o.pet.name+' · retorno '+o.expectedReturnDate).join('\n')||'Não há pets elegíveis para contato agora.',fallback:true};else{const eligible=opportunities.filter(x=>x.eligible).length,overdue=opportunities.filter(x=>x.status==='overdue').length;answer={text:/mensag/i.test(clean(b.question,500))?'Para preparar uma mensagem pessoal, escolha um pet elegível no campo acima e toque em “Criar sugestões”.':`No momento, há ${overdue} ${overdue===1?'pet com retorno':'pets com retorno'} em atraso e ${eligible} ${eligible===1?'pet pronto':'pets prontos'} para contato. Posso ajudar a escolher por onde começar.`,fallback:true};}}await mutateDb(db=>db.aiUsage.push({id:randomUUID(),establishmentId:eid,userId:c.user.id,actionType:action,usageUnits:1,createdAt:new Date().toISOString()}));return json(res,200,{...answer,configured:Boolean(process.env.GEMINI_API_KEY)});}
+try{if(!answer&&process.env.GEMINI_API_KEY){const minimal=action==='messages'?verified:{question:clean(b.question,500),tutors:records.tutors.slice(0,50).map(x=>({id:x.id,name:x.name,contactPreference:x.contactPreference})),pets:records.pets.slice(0,80).map(x=>({id:x.id,name:x.name,tutorId:x.tutorId,usualService:x.usualService,returnIntervalDays:x.returnIntervalDays})),eligiblePets:opportunities.filter(x=>x.eligible).slice(0,20).map(x=>({petId:x.pet.id,petName:x.pet.name,dueDate:x.expectedReturnDate,lastService:x.latestService.serviceDate})),verifiedCounts:{pets:records.pets.length,tutors:records.tutors.length,eligible:opportunities.filter(x=>x.eligible).length,overdue:opportunities.filter(x=>x.status==='overdue').length,services:records.services.length}};answer=await callGemini(action,minimal,b);}}catch(error){console.error('[Petorna] Gemini indisponível ou resposta inválida');answer=null;}
+if(!answer){if(action==='messages')answer={options:['warm','short','professional'].map(tone=>buildWhatsAppMessage({...verified,tone})),fallback:true};else if(action==='prioritize')answer={text:opportunities.filter(x=>x.eligible).sort((a,b)=>a.expectedReturnDate.localeCompare(b.expectedReturnDate)).slice(0,5).map(o=>o.pet.name+' · retorno '+o.expectedReturnDate).join('\n')||'Não há pets elegíveis para contato agora.',fallback:true};else{const eligible=opportunities.filter(x=>x.eligible).length,overdue=opportunities.filter(x=>x.status==='overdue').length;answer={text:/mensag/i.test(clean(b.question,500))?'Para preparar uma mensagem pessoal, escolha um pet elegível no campo acima e toque em “Criar sugestões”.':`No momento, há ${overdue} ${overdue===1?'pet com retorno':'pets com retorno'} em atraso e ${eligible} ${eligible===1?'pet pronto':'pets prontos'} para contato. Posso ajudar a escolher por onde começar.`,fallback:true};}}return json(res,200,{...answer,configured:Boolean(process.env.GEMINI_API_KEY)});}
   return json(res, 404, { error:'Endpoint não encontrado.' });
 };
 
 const aliases = { '/':'index.html','/login':'login.html','/cadastro':'cadastro.html','/app':'app.html','/recuperar':'recuperar.html' };
+const publicFiles = new Set([
+  ...Object.values(aliases), 'styles.css', 'script.js', 'app.js', 'auth.js', 'recovery.js',
+]);
+const publicAsset = /^assets\/[a-zA-Z0-9_-]+\.(?:png|jpe?g|svg)$/i;
 const requestHandler = async (req, res) => {
   try {
     const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
     if (urlPath.startsWith('/api/')) return await api(req, res, urlPath);
-    if (urlPath === '/app') { const context = await getUserContext(req); if (!context) { res.writeHead(302,{ Location:'/login' }); return res.end(); } }
+    if (urlPath === '/app' || urlPath === '/app.html') { const context = await getUserContext(req); if (!context) { res.writeHead(302,{ Location:'/login' }); return res.end(); } }
     const requested = aliases[urlPath] || urlPath.replace(/^\//,'');
+    if (!publicFiles.has(requested) && !publicAsset.test(requested)) throw new Error('INVALID_PATH');
     let filePath = normalize(join(root, requested));
     const relativePath=relative(root,filePath);
     if(relativePath==='..'||relativePath.startsWith('../')||relativePath.startsWith('..\\')||isAbsolute(relativePath))throw new Error('INVALID_PATH');
     if ((await stat(filePath)).isDirectory()) filePath = join(filePath,'index.html');
     const body = await readFile(filePath);
-    res.writeHead(200,{ 'Content-Type':types[extname(filePath).toLowerCase()] || 'application/octet-stream', 'X-Content-Type-Options':'nosniff', 'Referrer-Policy':'no-referrer', 'X-Frame-Options':'DENY', 'Cross-Origin-Resource-Policy':'same-origin', 'Permissions-Policy':'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control':extname(filePath)==='.html'?'no-cache':'public, max-age=3600' });
+    res.writeHead(200,{ 'Content-Type':types[extname(filePath).toLowerCase()] || 'application/octet-stream', 'X-Content-Type-Options':'nosniff', 'Referrer-Policy':'no-referrer', 'X-Frame-Options':'DENY', 'Cross-Origin-Resource-Policy':'same-origin', 'Permissions-Policy':'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control':extname(filePath)==='.html'?'no-cache':'public, max-age=3600' });
     res.end(body);
   } catch (error) {
     if(error.message==='Informe um telefone brasileiro válido com DDD.'||error.message==='Tutor não encontrado neste estabelecimento.'||error.message==='Intervalo de retorno deve ficar entre 7 e 180 dias.'||error.message==='Data do serviço inválida.'||error.message==='Valor inválido em centavos.'||error.message==='Data de retorno inválida.'||error.message==='Telefone inválido.'||error.message==='Intervalo padrão deve ficar entre 7 e 180 dias.'||error.message==='Janela de retorno deve ficar entre 1 e 30 dias.'||error.message==='Tom de mensagem inválido.')return json(res,400,{error:error.message});

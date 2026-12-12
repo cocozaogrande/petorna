@@ -13,12 +13,12 @@ async function unusedPort(){const probe=createServer();await new Promise(resolve
 test('HTTP system isolates tenants, records explicit outreach and converts a booking once', {timeout:30_000}, async t=>{
   const dataDir=join(root,'.test-data',randomUUID()),port=await unusedPort(),base=`http://127.0.0.1:${port}`;
   await mkdir(dataDir,{recursive:true});
-  const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),PETORNA_DATA_DIR:dataDir,PILOT_ACCESS:'true',GEMINI_API_KEY:''},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),PETORNA_DATA_DIR:dataDir,PILOT_ACCESS:'true',GEMINI_API_KEY:'',KIWIFY_WEBHOOK_SECRET:'local-test-secret',KIWIFY_AI_PRODUCT_ID:'test-ai',KIWIFY_ESSENTIAL_PRODUCT_ID:'test-essential'},stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',b=>logs+=b);child.stderr.on('data',b=>logs+=b);
   t.after(async()=>{child.kill();await new Promise(resolve=>child.once('exit',resolve));await rm(dataDir,{recursive:true,force:true});});
   let ready=false;for(let i=0;i<100;i++){if(child.exitCode!==null)break;try{const response=await fetch(base);if(response.ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,50));}
   assert.ok(ready,`servidor não iniciou: ${logs}`);
-  async function request(path,{method='GET',body,cookie}={}){const response=await fetch(base+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined});let data={};try{data=await response.json();}catch{}return {response,data};}
+  async function request(path,{method='GET',body,cookie,headers}={}){const response=await fetch(base+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...headers},body:body?JSON.stringify(body):undefined});let data={};try{data=await response.json();}catch{}return {response,data};}
   async function account(email){const {response}=await request('/api/auth/register',{method:'POST',body:{name:'Dona Ana',businessName:'Pet shop',email,password:'senha-forte-123'}});assert.equal(response.status,201);const cookie=response.headers.get('set-cookie').split(';')[0];return cookie;}
   const cookieA=await account('ana@example.com'),cookieB=await account('bia@example.com');
   const today=todayInSaoPaulo(),serviceDate=addCalendarDays(today,-31);
@@ -38,5 +38,39 @@ test('HTTP system isolates tenants, records explicit outreach and converts a boo
   const repeated=await request(`/api/bookings/${booking.data.booking.id}/complete`,{method:'POST',cookie:cookieA});assert.equal(repeated.response.status,200);assert.equal(repeated.data.alreadyConverted,true);assert.equal(repeated.data.service.id,completed.data.service.id);
   const badImport=await request('/api/import/commit',{method:'POST',cookie:cookieA,body:{rows:[{tutorName:'',phone:'x',petName:'',serviceDate:'ontem',returnIntervalDays:2,errors:[],duplicate:false}]}});assert.equal(badImport.response.status,200);assert.equal(badImport.data.created,0);assert.equal(badImport.data.errors.length,1);
   const assistant=await request('/api/ai/ask',{method:'POST',cookie:cookieA,body:{question:'Quantos pets estão em atraso?'}});assert.equal(assistant.response.status,200);assert.equal(typeof assistant.data.text,'string');assert.equal(assistant.data.fallback,true);
-  const deleted=await request('/api/account',{method:'DELETE',cookie:cookieB});assert.equal(deleted.response.status,200);
+  await t.test('serves public assets and denies internal files', async()=>{
+    for(const path of ['/server.mjs','/.env.example','/.git/config','/handoff.md']){
+      assert.equal((await fetch(base+path)).status,404,path);
+    }
+    assert.equal((await fetch(base+'/app.html',{redirect:'manual'})).status,302);
+    assert.equal((await fetch(base+'/assets/workspace.png')).status,200);
+  });
+
+  await t.test('AI routes enforce authentication and the active plan', async()=>{
+    assert.equal((await request('/api/ai/capabilities')).response.status,401);
+    async function payment(eventId, productId, status){
+      const { response, data }=await request('/api/kiwify/webhook',{
+        method:'POST',headers:{'X-Kiwify-Token':'local-test-secret'},
+        body:{event_id:eventId,product_id:productId,order_status:status,email:'bia@example.com'},
+      });
+      assert.equal(response.status,200);
+      assert.equal(data.changed,true);
+    }
+    await payment('essential-payment','test-essential','paid');
+    const capabilities=await request('/api/ai/capabilities',{cookie:cookieB});
+    assert.equal(capabilities.data.available,false);
+    for(const path of ['ask','messages','prioritize','confirm-action']){
+      const result=await request('/api/ai/'+path,{method:'POST',cookie:cookieB,body:{}});
+      assert.equal(result.response.status,403,path);
+    }
+    await payment('complete-payment','test-ai','approved');
+    assert.equal((await request('/api/ai/capabilities',{cookie:cookieB})).data.available,true);
+    const ask=body=>request('/api/ai/ask',{method:'POST',cookie:cookieB,body});
+    assert.equal((await ask({question:' '})).response.status,400);
+    assert.equal((await ask({question:'Quantos pets estão em atraso?'})).response.status,200);
+    await payment('complete-refund','test-ai','refunded');
+    assert.equal((await ask({question:'Quantos pets estão em atraso?'})).response.status,403);
+  });
+
+  const deleted=await request('/api/account',{method:'DELETE',cookie:cookieA});assert.equal(deleted.response.status,200);
 });

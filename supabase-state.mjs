@@ -7,6 +7,7 @@ export function createSupabaseStateStore(connectionString) {
 
   const pool = new Pool({
     connectionString,
+    ssl: { rejectUnauthorized: true },
     max: 1,
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 10_000,
